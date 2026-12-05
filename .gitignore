@@ -24,6 +24,13 @@ preview/*.png
 # Local workbuddy memory (process notes, not source)
 .workbuddy/
 
+# Growth workspace: internal strategy, launch copy and competitor data stay local
+06-growth/*.md
+06-growth/竞品外链调研/*.json
+06-growth/竞品外链调研/*.xlsx
+06-growth/竞品外链调研/fetch_outlinks.py
+06-growth/竞品外链调研/fetch_citations.py
+
 # OS / editor noise
 .DS_Store
 Thumbs.db

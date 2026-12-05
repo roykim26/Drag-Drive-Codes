@@ -2,9 +2,16 @@
   "brand": "DragDriveCodes",
   "base_url": "https://dragdrivecodes.space",
   "gsc_property": "sc-domain:dragdrivecodes.space",
+  "bing_verification": "EDA4FA186A6B3A981863D4145C31280D",
   "last_checked": "2026-11-16",
   "contact_email": "contact@dragdrivecodes.space",
   "abuse_email": "abuse@dragdrivecodes.space",
+  "analytics": {
+    "ga4": {
+      "enabled": true,
+      "measurement_id": "G-PKC7QZWGTM"
+    }
+  },
   "ads": {
     "enabled": false,
     "client": "",

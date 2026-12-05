@@ -55,6 +55,7 @@ CODES = json.loads((DATA / "codes.json").read_text(encoding="utf-8"))
 
 BRAND = SITE["brand"]
 BASE = SITE["base_url"].rstrip("/")
+BING_VERIFICATION = SITE.get("bing_verification", "")
 EMAIL = SITE["contact_email"]
 ABUSE = SITE.get("abuse_email") or EMAIL
 CHECKED = SITE["last_checked"]
@@ -94,6 +95,26 @@ ADS_HEAD = "" if not ADS_ON else (
     '<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js'
     f'?client={ADS_CLIENT}" crossorigin="anonymous"></script>'
 )
+
+# Google Analytics 4, gated behind an explicit opt-in. When off, no byte is emitted
+# (same contract as ads). When on, gtag.js is only injected after the visitor clicks
+# Accept, so a page load without consent makes zero requests to Google -- which is
+# what EEA/UK/CH rules require for the _ga cookies GA4 would otherwise set.
+GA = (SITE.get("analytics") or {}).get("ga4") or {}
+GA_ON = bool(GA.get("enabled"))
+GA_ID = str(GA.get("measurement_id") or "").strip()
+GA_ID_RE = re.compile(r"G-[A-Z0-9]{6,12}")
+GA_CONSENT_KEY = "ddc-ga-consent"
+
+
+def validate_analytics() -> None:
+    if not GA_ON:
+        return
+    if not GA_ID_RE.fullmatch(GA_ID):
+        print("\nBUILD FAILED — analytics config is not publishable:")
+        print(f"  - analytics.ga4.measurement_id={GA_ID!r} 不是 GA4 衡量 ID（应为 G- 加 6-12 位大写字母数字）")
+        raise SystemExit(1)
+    print(f"  analytics validation OK (GA4 {GA_ID}, consent-gated)")
 
 
 def validate_ads() -> None:
@@ -146,7 +167,7 @@ TITLE_MONTH = MONTHS[int(CHECKED[5:7])]
 
 # The privacy policy keeps its own effective date so that re-checking codes never
 # silently changes a legal date. Bump both lines whenever the policy text changes.
-PRIVACY_UPDATED = "2026-11-16"
+PRIVACY_UPDATED = "2026-11-17"
 PRIVACY_UPDATED_HUMAN = human(PRIVACY_UPDATED)
 
 ACTIVE = CODES["active"]
@@ -523,9 +544,32 @@ td.num{font-variant-numeric:tabular-nums;white-space:nowrap}
 .ftr p{max-width:52ch;margin:8px 0 0}
 .ftr nav{display:flex;flex-wrap:wrap;gap:8px 18px;align-content:start}
 .ftr a{color:var(--text-dim)}
-.ftr__bottom{margin-top:22px;padding-top:16px;border-top:1px solid var(--line);font-size:12px;display:flex;flex-wrap:wrap;gap:8px 16px;justify-content:space-between}
+.ftr__bottom{margin-top:22px;padding-top:16px;border-top:1px solid var(--line);font-size:12px;display:flex;flex-wrap:wrap;gap:8px 16px;justify-content:space-between;align-items:center}
+.ftr__badge{display:flex;align-items:center}
+.ftr__badge img{display:block}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 """
+
+# Consent strip: fixed to the viewport bottom so it is visible on any page without JS,
+# and removed from the flow when dismissed via the [hidden] attribute.
+CONSENT_CSS = "" if not GA_ON else (
+    ".consent{position:fixed;left:0;right:0;bottom:0;z-index:60;background:var(--bg-elev-2);"
+    "border-top:1px solid var(--line-strong);box-shadow:0 -14px 34px rgba(0,0,0,.6);"
+    "padding:14px 16px calc(14px + env(safe-area-inset-bottom))}"
+    ".consent[hidden]{display:none}"
+    ".consent p{margin:0 0 10px;font-size:13.5px;line-height:1.55;color:var(--text-dim);max-width:70ch}"
+    ".consent strong{color:var(--text)}"
+    ".consent__actions{display:flex;flex-wrap:wrap;gap:8px}"
+    ".consent__btn{min-height:44px;padding:0 18px;border-radius:var(--radius-sm);"
+    "border:1px solid var(--line-strong);background:transparent;color:var(--text);"
+    "font:600 14px/1 var(--font-sans);cursor:pointer}"
+    ".consent__btn:hover{border-color:var(--text-dim)}"
+    ".consent__btn--primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}"
+    ".consent__btn--primary:hover{background:#d8ff6b;border-color:#d8ff6b}"
+    ".ftr__cookie{background:none;border:0;padding:0;font:inherit;color:var(--text-dim);"
+    "cursor:pointer;text-decoration:underline;text-underline-offset:2px}"
+    ".ftr__cookie:hover{color:var(--info)}"
+)
 
 JS = """
 (function(){
@@ -544,6 +588,7 @@ JS = """
     btn.classList.add('is-done');
     if(live){live.textContent='Copied '+text+' to the clipboard.';}
     window.setTimeout(function(){btn.textContent=label;btn.classList.remove('is-done');},1600);
+    try{document.dispatchEvent(new CustomEvent('ddc:copy'));}catch(e){}
   }
   document.addEventListener('click',function(e){
     var btn=e.target.closest('[data-copy]');
@@ -553,6 +598,86 @@ JS = """
       navigator.clipboard.writeText(text).then(function(){announce(btn,text);},function(){fallback(text);announce(btn,text);});
     }else{fallback(text);announce(btn,text);}
   });
+})();
+"""
+
+# --- Google Analytics 4 (consent-gated) -------------------------------------
+# The <head> snippet only defines the queue and the loader; it fetches nothing from
+# Google. window.ddcAnalytics.load() is called by the consent strip (or immediately
+# when a previous choice of "granted" is found in localStorage).
+GA_HEAD = "" if not GA_ON else f"""
+<script>
+window.dataLayer=window.dataLayer||[];
+function gtag(){{dataLayer.push(arguments);}}
+gtag('consent','default',{{'ad_storage':'denied','ad_user_data':'denied','ad_personalization':'denied','analytics_storage':'denied'}});
+(function(){{
+  var id='{GA_ID}',KEY='{GA_CONSENT_KEY}',loaded=false,granted=false;
+  function load(){{
+    if(loaded){{granted=true;return;}}
+    loaded=true;granted=true;
+    gtag('consent','update',{{'analytics_storage':'granted'}});
+    gtag('js',new Date());
+    gtag('config',id,{{'allow_ad_personalization_signals':false}});
+    var s=document.createElement('script');
+    s.async=true;
+    s.src='https://www.googletagmanager.com/gtag/js?id='+encodeURIComponent(id);
+    document.head.appendChild(s);
+  }}
+  function dropCookie(name){{
+    var hosts=[location.hostname,'.'+location.hostname];
+    for(var i=0;i<hosts.length;i++){{document.cookie=name+'=; Max-Age=0; path=/; domain='+hosts[i];}}
+    document.cookie=name+'=; Max-Age=0; path=/';
+  }}
+  function deny(){{
+    granted=false;
+    gtag('consent','update',{{'ad_storage':'denied','ad_user_data':'denied','ad_personalization':'denied','analytics_storage':'denied'}});
+    dropCookie('_ga');
+    dropCookie('_ga_'+id.replace(/^G-/,''));
+  }}
+  window.ddcAnalytics={{id:id,load:load,isLoaded:function(){{return loaded&&granted;}},set:function(v){{if(v==='granted'){{load();}}else{{deny();}}}}}};
+  try{{if(localStorage.getItem(KEY)==='granted'){{load();}}}}catch(e){{}}
+}})();
+</script>
+"""
+
+GA_JS = "" if not GA_ON else """
+document.addEventListener('ddc:copy',function(){
+  if(!window.ddcAnalytics||!window.ddcAnalytics.isLoaded()){return;}
+  gtag('event','copy_code');
+});
+"""
+
+CONSENT_HTML = "" if not GA_ON else """
+<section class="consent" id="consent" role="dialog" aria-labelledby="consent-title" hidden>
+  <p id="consent-title"><strong>Analytics cookies.</strong> This site can use Google Analytics to count visits and how often codes are copied. Nothing is requested from Google unless you accept. <a href="/privacy/">Read the policy</a></p>
+  <div class="consent__actions">
+    <button type="button" class="consent__btn consent__btn--primary" data-consent="granted">Accept analytics</button>
+    <button type="button" class="consent__btn" data-consent="denied">Decline</button>
+  </div>
+</section>
+"""
+
+CONSENT_LINK = "" if not GA_ON else (
+    '<button type="button" class="ftr__cookie" id="consent-open">Cookie settings</button>'
+)
+
+CONSENT_JS = "" if not GA_ON else """
+(function(){
+  var KEY='ddc-ga-consent',box=document.getElementById('consent'),openBtn=document.getElementById('consent-open');
+  if(!box){return;}
+  function read(){try{return localStorage.getItem(KEY);}catch(e){return null;}}
+  function show(){box.hidden=false;var b=box.querySelector('[data-consent="granted"]');if(b){b.focus();}}
+  function hide(){box.hidden=true;}
+  box.addEventListener('click',function(e){
+    var btn=e.target.closest('[data-consent]');
+    if(!btn){return;}
+    var v=btn.getAttribute('data-consent');
+    try{localStorage.setItem(KEY,v);}catch(err){}
+    if(window.ddcAnalytics){window.ddcAnalytics.set(v);}
+    hide();
+  });
+  if(openBtn){openBtn.addEventListener('click',show);}
+  if(!read()){show();}
 })();
 """
 
@@ -615,11 +740,15 @@ def esc(s: str) -> str:
              .replace('"', "&quot;"))
 
 
-def head(title: str, desc: str, slug: str, jsonld: list[dict], noindex: bool = False) -> str:
+def head(title: str, desc: str, slug: str, jsonld: list[dict], noindex: bool = False,
+         analytics: bool = True) -> str:
     url = BASE + slug
     robots = "noindex,follow" if noindex else "index,follow,max-image-preview:large"
     graph = [{"@context": "https://schema.org", "@graph": jsonld}]
     ld = json.dumps(graph[0], ensure_ascii=False, separators=(",", ":"))
+    # Local preview (dist-local) opts out: gtag from file:// would send junk hits.
+    consent_css = CONSENT_CSS if analytics else ""
+    ga_head = GA_HEAD if analytics else ""
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -628,6 +757,7 @@ def head(title: str, desc: str, slug: str, jsonld: list[dict], noindex: bool = F
 <title>{esc(title)}</title>
 <meta name="description" content="{esc(desc)}">
 <meta name="robots" content="{robots}">
+<meta name="msvalidate.01" content="{BING_VERIFICATION}">
 <link rel="canonical" href="{url}">
 <meta name="theme-color" content="#0A0D12">
 <meta property="og:type" content="website">
@@ -645,9 +775,9 @@ def head(title: str, desc: str, slug: str, jsonld: list[dict], noindex: bool = F
 <meta name="twitter:image" content="{BASE}/og.png">
 <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
 <link rel="icon" href="{FAVICON}" type="image/svg+xml" sizes="any">
-<style>{CSS}{ADS_CSS}</style>
+<style>{CSS}{ADS_CSS}{consent_css}</style>
 <script type="application/ld+json">{ld}</script>
-{ADS_HEAD}
+{ADS_HEAD}{ga_head}
 </head>
 <body>
 <!--email_off-->
@@ -673,7 +803,10 @@ def head(title: str, desc: str, slug: str, jsonld: list[dict], noindex: bool = F
 """
 
 
-def footer() -> str:
+def footer(analytics: bool = True) -> str:
+    consent_html = CONSENT_HTML if analytics else ""
+    consent_link = CONSENT_LINK if analytics else ""
+    consent_js = (GA_JS + CONSENT_JS) if analytics else ""
     return f"""</main>
 <footer class="ftr">
   <div class="wrap">
@@ -689,11 +822,14 @@ def footer() -> str:
     <div class="ftr__bottom">
       <span>Last checked {CHECKED_HUMAN} · dates in UTC</span>
       <span>© {CHECKED[:4]} {BRAND}</span>
+      <a class="ftr__badge" href="https://twelve.tools" target="_blank" rel="noopener"><img src="https://twelve.tools/badge2-dark.svg" alt="Featured on Twelve Tools" width="148" height="40"></a>
+      {consent_link}
     </div>
   </div>
 </footer>
+{consent_html}
 <div class="sr-only" id="copy-status" role="status" aria-live="polite"></div>
-<script>{JS}</script>
+<script>{JS}{consent_js}</script>
 <!--/email_off-->
 </body>
 </html>
@@ -816,9 +952,9 @@ def org_jsonld() -> list[dict]:
 
 def page_home() -> dict:
     slug = "/"
-    title = f"Drag Drive Simulator Codes ({TITLE_MONTH} {CHECKED[:4]}) — All Working Codes"
-    desc = (f"Drag Drive Simulator codes for {TITLE_MONTH} {CHECKED[:4]}, each labelled official or third-party "
-            f"and checked against the official Roblox page and independent trackers.")
+    title = f"Roblox Drag Drive Simulator Codes ({TITLE_MONTH} {CHECKED[:4]}) — All Working Codes"
+    desc = (f"Roblox Drag Drive Simulator codes for {TITLE_MONTH} {CHECKED[:4]}, each labelled official or "
+            f"third-party and checked against the official Roblox page and independent trackers.")
     reported_note = (
         f" {count_word(len(UNCONFIRMED), True)} further "
         f"{'code is' if len(UNCONFIRMED) == 1 else 'codes are'} only reported by one tracker "
@@ -851,6 +987,10 @@ def page_home() -> dict:
          f"Yes. Monthly and milestone codes usually last a few weeks to a few months. {len(EXPIRED_2026)} codes from "
          f"2026 and the entire 2025 archive are already dead, and we keep them on a separate expired page so this list "
          f"stays usable."),
+        (f"Are Drag Drive Simulator codes still working in {CHECKED[:4]}?",
+         f"Yes. Every code above was checked on {CHECKED_HUMAN}. Codes from older updates are either marked “Needs "
+         f"recheck” or moved to the expired archive, so the list above is the batch that was still working at the last "
+         f"check. A code can die between checks; if one fails, use the report link on its card."),
         ("Is this an official Drag Drive Simulator website?",
          f"No. {BRAND} is an independent fan site. We are not affiliated with Roblox Corporation or "
          f"{GAME['developer']}, and we cannot restore accounts, grant RP, or provide free Robux."),
@@ -976,7 +1116,7 @@ def page_redeem() -> dict:
   <p class="lede">Redeeming a code takes about 30 seconds and works the same on phone, tablet, PC and console. You need an account that has joined the game at least once.</p>
 </section>
 
-<h2>The five steps</h2>
+<h2>How to enter a code in Drag Drive Simulator</h2>
 <ol class="steps">
   <li><b>Launch the game</b><span>Open {GAME['name']} on Roblox and wait until you spawn in a server. Codes cannot be redeemed from the Roblox website.</span></li>
   <li><b>Find the Shop icon</b><span>It is a shopping-cart button sitting along the bottom edge of the HUD. It is not the vehicle key, and it is not the in-game phone.</span></li>
@@ -1381,8 +1521,8 @@ def page_about() -> dict:
 def page_privacy() -> dict:
     slug = "/privacy/"
     title = f"Privacy Policy — {BRAND}"
-    desc = (f"How {BRAND} handles data: no accounts, cookieless Cloudflare Web Analytics, what the host logs contain, "
-            f"and what changes before any advertising is enabled.")
+    desc = (f"How {BRAND} handles data: no accounts, cookieless Cloudflare metrics, "
+            f"consent-gated Google Analytics 4, what the host logs contain, and how to change your choice.")
     body = f"""
 {breadcrumbs(slug, 'Privacy')}
 <section class="hero">
@@ -1395,10 +1535,14 @@ def page_privacy() -> dict:
 <p>{BRAND} is a static website. It has no accounts, no comment system, no newsletter and no contact form. We do not ask for your name, email address, Roblox username or password, and we do not store any of them.</p>
 
 <h2>Cookies and analytics</h2>
-<p>This site sets no cookies of its own and has no accounts, forms or newsletter. We use Cloudflare Web Analytics, a measurement service from the company that also hosts this site, to count page views and check page speed.</p>
-<p>The only third-party request on a page is its beacon script, <code>beacon.min.js</code> from <code>static.cloudflareinsights.com</code>. Cloudflare adds that tag to the response at the edge; there is no analytics code in this site's own files. Cloudflare describes the service as cookieless: it does not set cookies, does not keep an identifier for you in the browser, and does not follow you to other websites. What we see is aggregated — page path, referring site, country, browser and device type, and Core Web Vitals — not a record of individual visitors.</p>
+<p>This site sets no cookies of its own. It has no accounts, comment system, newsletter or contact form, so there is nothing to sign in to and no profile to maintain.</p>
+<h3>Cloudflare Web Analytics (always on, cookieless)</h3>
+<p>The company that hosts this site also counts page views and checks page speed. Its beacon script, <code>beacon.min.js</code> from <code>static.cloudflareinsights.com</code>, is added to the response by Cloudflare at the edge. Cloudflare describes the service as cookieless: it does not set cookies, does not keep an identifier for you in the browser, and does not follow you to other websites. What we see is aggregated — page path, referring site, country, browser and device type, and Core Web Vitals — not a record of individual visitors.</p>
+<h3>Google Analytics 4 (only after you accept)</h3>
+<p>We also use Google Analytics 4 (measurement ID <code>G-PKC7QZWGTM</code>) to see which pages are read and how often visitors copy a code, which the Cloudflare figures cannot show. On your first visit a banner asks whether you accept analytics cookies. Nothing is requested from Google until you click <strong>Accept analytics</strong>: if you decline, or simply ignore the banner, the Google script is never loaded and no analytics cookie is written.</p>
+<p>If you accept, Google sets first-party cookies — <code>_ga</code> and <code>_ga_PKC7QZWGTM</code>, both expiring after up to two years — and receives the page you viewed, your approximate location derived from your IP address, browser and device details, and an event recording that a copy button was used. The copied code itself is not sent. Google states that Analytics 4 does not log or store full IP addresses. Advertising personalisation signals are switched off for this property, so the data is not used to personalise ads.</p>
+<p>Your decision is stored in your browser's local storage under <code>ddc-ga-consent</code>, not in a cookie. You can change it at any time with <strong>Cookie settings</strong> in the footer of every page. To opt out of Google Analytics across all websites, install Google's <a href="https://tools.google.com/dlpage/gaoptout" rel="noopener">opt-out browser add-on</a>. Blocking either script with a browser setting or extension also works; every part of the site still functions.</p>
 <p>Cloudflare may also keep standard server logs, including IP address, browser type and requested URL, for security and abuse prevention. Those logs are controlled by Cloudflare, not by us.</p>
-<p>Because the measurement is cookieless, the site shows no cookie banner. If a browser setting or extension blocks the beacon, every part of the site still works.</p>
 
 <h2>Advertising</h2>
 <p>The page layout reserves space for advertising, but no ad code is installed right now. If third-party advertising such as Google AdSense is enabled in future, Google and its partners may use cookies or similar technologies to serve and measure ads, and this policy will be updated before that happens. You will then be able to opt out of personalised advertising through Google's Ads Settings and, where required, through a consent prompt.</p>
@@ -1870,8 +2014,9 @@ def build_local(pages: list, p404: dict) -> None:
     written = []
     for p in pages + [p404]:
         name = LOCAL_NAMES.get(p["slug"], p["out"].replace("/", "-"))
-        html = head(p["title"], p["desc"], p["slug"], p["jsonld"], p.get("noindex", False))
-        html += p["body"] + footer()
+        html = head(p["title"], p["desc"], p["slug"], p["jsonld"], p.get("noindex", False),
+                    analytics=False)
+        html += p["body"] + footer(analytics=False)
         (LOCAL_DIST / name).write_text(localize_html(html), encoding="utf-8")
         written.append(name)
     for asset in ("favicon.ico", "og.png"):
@@ -1886,6 +2031,7 @@ def build() -> None:
     # Validate before touching dist/, so a failed build leaves the last good site in place.
     validate_contacts()
     validate_data()
+    validate_analytics()
     validate_ads()
 
     pages = [page_home(), page_redeem(), page_expired(), page_rp(),

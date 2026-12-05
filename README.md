@@ -93,10 +93,12 @@ is read from `DDC_WEBHOOK_URL` only; it is never stored in the repo.
 
 - No backend, no database, no server-side rendering.
 - No forms: the contact page uses a `mailto:` link.
-- No GA4, tag manager, tracking pixels or cookie banner. Cloudflare Web Analytics is enabled in the
+- No tag manager (GTM), tracking pixels or third-party CMP. Cloudflare Web Analytics is enabled in the
   Cloudflare dashboard: cookieless, injected at the edge, with no analytics code in this repo or in `dist/`.
   Confirmed live on 2026-11-16, with pageviews recorded since 2026-11-15.
-- No CMP for EEA/UK/Switzerland consent, which AdSense would require before ads go live.
+- GA4 (`G-PKC7QZWGTM`) is configured in `04-site/data/site.json` and emitted by the build, but `gtag.js`
+  is only injected after a visitor clicks "Accept analytics" in the site's own consent strip.
+- No Google-certified CMP for EEA/UK/Switzerland consent, which AdSense would require before ads go live.
 - No CI, tests or linting pipeline; verification is the build's own checks plus manual browser passes.
 
 Docs under `01`–`05` are written in Chinese; site copy, code and comments are English.

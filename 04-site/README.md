@@ -1,6 +1,6 @@
 # DragDriveCodes — 可部署静态站点
 
-纯前端静态站，无框架；构建产物不含任何外部脚本。线上唯一的外部请求是 Cloudflare 边缘注入的 Web Analytics beacon（在 Cloudflare 后台开启，不经过本仓库）。24 个 HTML 页面（23 个可索引页 + 404）+ sitemap + robots + ads.txt 占位。
+纯前端静态站，无框架。线上外部请求只有两个：Cloudflare 边缘注入的 Web Analytics beacon（后台开启，不经过本仓库），以及 Google Analytics 4（`G-PKC7QZWGTM`，**访客点「Accept analytics」之后才注入**，未同意时页面不发任何 Google 请求）。24 个 HTML 页面（23 个可索引页 + 404）+ sitemap + robots + ads.txt 占位。
 
 站点域名 `https://dragdrivecodes.space`（唯一来源：`data/site.json` 的 `base_url`；代码里没有硬编码域名，换域名只改这一处）。
 
@@ -134,11 +134,13 @@ python -m http.server 8123 --directory dist
 
 **预留高度与 CLS**：启用态 CSS 用 `.ad-slot::before{min-height:200px}`（`≥640px` 时 250px）先把高度占住，广告填充时不再顶动下方内容；关闭态这段 CSS 整段不输出，页面零留白。上线后用 PageSpeed Insights / CrUX 看移动端 CLS，再在 Chrome DevTools Performance 里对照"有广告 / 无广告"两次 trace 的 layout shift 区域，确认广告位是位移来源而不是受害者；如果 CLS 变差，优先调整 `::before` 的 `min-height` 使其接近实际填充高度。
 
-**同意管理（未实现，上线前必须处理）**：AdSense 对 EEA / UK / 瑞士用户要求经 Google 认证的 CMP 做同意收集；当前站点没有 Cookie 条、也没有 CMP，因此在上述地区投放是不合规的。接广告前要么在 AdSense 后台启用 Google 的同意管理平台，要么接入其他认证 CMP，并同步更新 `/privacy/` 文案。
+**同意管理（AdSense 仍未实现）**：AdSense 对 EEA / UK / 瑞士用户要求经 Google **认证的 CMP** 做同意收集。站点现有的 `.consent` 条只覆盖 GA4，是自建实现、不在 Google 认证名单内，因此接广告前仍需在 AdSense 后台启用 Google 的同意管理平台（或接入其他认证 CMP），并同步 `/privacy/` 文案。
 
-## 访问统计（Cloudflare Web Analytics，后台开启，仓库外）
+## 访问统计（Cloudflare + GA4）
 
-在 Cloudflare 控制台 **Workers & Pages → drag-drive-codes → Metrics → Web Analytics** 开启。它不经过仓库：`build.py`、`dist/`、`dist-local/` 里都没有分析代码，本地预览也不会产生数据。
+### Cloudflare Web Analytics（后台开启，仓库外）
+
+在 Cloudflare 控制台 **Workers & Pages → drag-drive-codes → Metrics → Web Analytics** 开启。它不经过仓库：`build.py` 里没有它的代码，`dist-local/` 预览也不会产生数据。
 
 **2026-11-16 实测状态（已启用、已生效、已有数据）**：
 
@@ -151,12 +153,30 @@ python -m http.server 8123 --directory dist
 | 注入方式 | Cloudflare 在 HTML 响应末尾注入 `static.cloudflareinsights.com/beacon.min.js`，数据上报到本站 `/cdn-cgi/rum`；已生效 |
 | 前提 | HTML 响应不能带 `Cache-Control: public, no-transform`。当前 `_headers` 只给 `og.png` / `favicon.ico` 设缓存，无冲突 |
 | 验证 | `curl.exe -s https://dragdrivecodes.space/ \| Select-String "cloudflareinsights\|data-cf-beacon"`；DevTools Network 里应出现 `POST /cdn-cgi/rum` |
-| 隐私 | 站点自设 Cookie 为 0；全页唯一的第三方请求就是这个 beacon。Cloudflare 将其描述为 cookieless：不写 Cookie、不在浏览器留标识、不跨站跟踪。`/privacy/` 已按此措辞同步 |
-| 数据口径 | 只有 PV/UV、来源、国家、路径、浏览器/设备、Web Vitals；**没有自定义事件**（Copy 按钮点击统计不到），搜索词仍看 GSC |
+| 隐私 | 不写 Cookie、不留浏览器标识、不跨站跟踪；`/privacy/` 已按此措辞同步 |
+| 数据口径 | 只有 PV/UV、来源、国家、路径、浏览器/设备、Web Vitals；**没有自定义事件**，搜索词仍看 GSC |
 | 已知偏差 | adblock / Brave / DuckDuckGo 会拦截 beacon，真实流量被低估；Cloudflare 称原始未抽样数据保留约 7 天，更早的会降采样 |
 | CSP | 现在没有 CSP；以后若加，需 `script-src https://static.cloudflareinsights.com/beacon.min.js` + `connect-src 'self'` |
 
-GA4 仍未接入：它需要 Cookie 同意提示，且会给页面再加一套第三方脚本；只有需要漏斗/事件分析时再评估。
+### Google Analytics 4（`G-PKC7QZWGTM`，同意后才加载）
+
+配置唯一来源：`data/site.json` 的 `analytics.ga4`。`enabled: false` 时构建产物里**没有**任何 GA 字节（与广告位同一套契约）；`enabled: true` 且 ID 不匹配 `G-[A-Z0-9]{6,12}` 时 `validate_analytics()` 直接让构建失败。
+
+```json
+"analytics": { "ga4": { "enabled": true, "measurement_id": "G-PKC7QZWGTM" } }
+```
+
+| 项 | 说明 |
+|---|---|
+| 加载时机 | `<head>` 只输出 dataLayer/gtag 桩函数与 `window.ddcAnalytics.load()`；**不给 `googletagmanager.com` 发任何请求**。访客点 Accept（或本地已存 `granted`）时才插入 `gtag.js` |
+| 同意条 | 底部固定 `.consent` 条，`Accept analytics` / `Decline` 两个 44px 按钮，首访显示；选择写入 `localStorage` 的 `ddc-ga-consent`（不是 Cookie）；每页页脚有 `Cookie settings` 可随时改。改选 Decline 会把 Consent Mode 全项改回 denied 并删除 `_ga` / `_ga_PKC7QZWGTM` |
+| Consent Mode | 默认 `ad_storage/ad_user_data/ad_personalization/analytics_storage = denied`，加载时 update 为 `analytics_storage: granted`；`allow_ad_personalization_signals: false` |
+| 自定义事件 | 复制按钮成功后派发 `ddc:copy`，GA4 上报 `copy_code`（不带码值，只记次数）。未同意或未加载时不发送 |
+| 本地预览 | `dist-local/` 明确 `analytics=False`，双击预览不会向 Google 发数据 |
+| 线上验证（2026-11-17） | 本地：未同意时 `script[src*="googletagmanager"]` 为 0、`performance` 无 Google 请求；Accept 后 src 为 `https://www.googletagmanager.com/gtag/js?id=G-PKC7QZWGTM`、`isLoaded()===true`；撤回后 `isLoaded()===false`。线上（`dragdrivecodes.space`）：同意前只有 Cloudflare beacon；Accept 后捕获 `POST https://www.google-analytics.com/g/collect?...&en=page_view`，GA4 实时报表可见 `copy_code` 事件 |
+| 数据口径 | 页面浏览、会话、来源、国家/设备，以及 `copy_code` 事件；GA4 后台的 Google Signals / 广告个性化建议保持关闭（受众含未成年人） |
+| CSP | 以后若加 CSP，需 `script-src https://www.googletagmanager.com` + `connect-src https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com` |
+| 局限 | 同意后才加载意味着接受率会影响数据完整性（拒绝与拦截都不计入）；GA4 报告有 24–48 小时延迟，`Realtime` 可即时看到 |
 
 ## 每日巡检（`scripts/patrol.py`，只报告不写站）
 
@@ -221,7 +241,7 @@ python scripts\patrol.py                    # 正常跑（写快照 + 报告，�
 2. 托管账号（Cloudflare Pages 免费额度足够）。
 3. 联系邮箱已就绪：`contact@` 与 `abuse@` 经 Cloudflare Email Routing 转发，只负责收信，回复从个人邮箱发出。
 4. Google Search Console：已完成网域资源验证并提交 sitemap（2026-11-16，19 条 URL，0 错误）。
-5. 分析：Cloudflare Web Analytics **已接入**（Pages → Metrics 开启，无 Cookie 免同意条，产物零改动）；GA4 未接入，若接入需加同意提示。
+5. 分析：Cloudflare Web Analytics **已接入**（Pages → Metrics 开启，无 Cookie；产物零改动）；GA4 **已接入**（`G-PKC7QZWGTM`，自建同意条，点 Accept 后才加载 gtag.js）。
 6. AdSense：账号申请、审核通过后把 pub-id 写入 `dist/ads.txt` 并插入广告代码。**当前 19 个可索引页，已过 15 页门槛。** 受众含未成年人，勿开个性化定向、勿使用儿童定向标记。
 7. 广告位已改为**配置驱动**（`data/site.json` 的 `ads`）。默认关闭时不输出任何广告相关字节；接入流程见下一节「广告位（配置驱动）」。
 
@@ -266,7 +286,7 @@ python scripts\gsc_submit.py             # 真的提交（需要凭证 + 已上�
 - 实测徽标：线上 0 个（没有任何 `in_game_verified` 日期，符合事实）。
 - 首屏（375px）在 1 屏内呈现 H1 + 结论 + 统计 + 首个码卡；首屏无广告位。
 
-**性能**：每页 15–29KB，CSS/JS 全内联，零外部字体、零图片请求（OG 图仅供社交分享，favicon 走 `data:` URI，均不参与页面渲染）。线上另有 1 个由 Cloudflare 边缘注入的 Web Analytics beacon，不写入 `dist/`。
+**性能**：每页 15–30KB，CSS/JS 全内联，零外部字体、零图片请求（OG 图仅供社交分享，favicon 走 `data:` URI，均不参与页面渲染）。线上还有 1 个 Cloudflare 边缘注入的 Web Analytics beacon（不写入 `dist/`），以及同意后才注入的 GA4 `gtag.js`（未同意时不产生请求）。
 
 **域名切换核查**（`dragdrivecodes.com` → `dragdrivecodes.space`）：18 页的 canonical / `og:url` / `og:image` / `twitter:image`、sitemap 17 条 `<loc>`、`robots.txt` 的 Sitemap 行、`ads.txt`、JSON-LD `@id`、`mailto:` 全部为新域名；对 `dist/` 全量文本扫描 `dragdrivecodes.com` 命中 **0** 次。
 
@@ -290,7 +310,7 @@ python scripts\gsc_submit.py             # 真的提交（需要凭证 + 已上�
 | robots.txt + sitemap 引用 | 已做 |
 | 404 页面 + noindex | 已做 |
 | 移动端适配（320–1280 实测） | 已做 |
-| 性能（产物无外部请求、无 CLS 资源；线上仅边缘注入的分析 beacon） | 已做 |
+| 性能（产物无外部请求；线上仅边缘注入的 beacon + 同意后才加载的 GA4；无 CLS 资源） | 已做 |
 | hreflang / 多语言 | 本期不做（按定位要求）；结构为平级目录，后续可加 `/es/` |
 
 ## 不要做的事

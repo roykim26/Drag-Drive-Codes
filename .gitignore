@@ -21,6 +21,9 @@ preview/*.png
 # wrangler local cache (created by `wrangler pages deploy`)
 .wrangler/
 
+# Local workbuddy memory (process notes, not source)
+.workbuddy/
+
 # OS / editor noise
 .DS_Store
 Thumbs.db
